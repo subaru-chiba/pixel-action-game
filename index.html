@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>ピクセルアクション</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: monospace;
+    touch-action: none;
+  }
+  #ui {
+    display: flex;
+    gap: 24px;
+    margin-bottom: 8px;
+    color: #fff;
+    font-size: 16px;
+    letter-spacing: 2px;
+  }
+  #canvas {
+    border: 3px solid #4a4a8a;
+    image-rendering: pixelated;
+    display: block;
+  }
+  #controls {
+    display: flex;
+    gap: 12px;
+    margin-top: 10px;
+    user-select: none;
+  }
+  .btn {
+    background: rgba(255,255,255,0.15);
+    border: 2px solid rgba(255,255,255,0.4);
+    border-radius: 10px;
+    color: #fff;
+    font-size: 22px;
+    width: 60px;
+    height: 60px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background 0.1s;
+  }
+  .btn:active, .btn.pressed {
+    background: rgba(255,255,255,0.4);
+  }
+  #message {
+    position: absolute;
+    color: #ffe066;
+    font-size: 28px;
+    font-family: monospace;
+    letter-spacing: 3px;
+    text-shadow: 2px 2px #000;
+    pointer-events: none;
+    display: none;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <span id="score-display">SCORE: 0</span>
+  <span id="lives-display">LIVES: 3</span>
+</div>
+<div style="position:relative;display:inline-block;">
+  <canvas id="canvas"></canvas>
+  <div id="message"></div>
+</div>
+<div id="controls">
+  <div class="btn" id="btn-left">◀</div>
+  <div class="btn" id="btn-jump">▲</div>
+  <div class="btn" id="btn-right">▶</div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+// レスポンシブサイズ
+const BASE_W = 320, BASE_H = 200;
+let scale = 1;
+function resize() {
+  const maxW = Math.min(window.innerWidth - 8, 640);
+  const maxH = Math.min(window.innerHeight - 160, 400);
+  scale = Math.min(Math.floor(maxW / BASE_W), Math.floor(maxH / BASE_H));
+  scale = Math.max(scale, 1);
+  canvas.width = BASE_W;
+  canvas.height = BASE_H;
+  canvas.style.width = BASE_W * scale + 'px';
+  canvas.style.height = BASE_H * scale + 'px';
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ---- パレット ----
+const C = {
+  sky:    '#6bbfe8',
+  cloud:  '#ffffff',
+  ground: '#5c4a1e',
+  grass:  '#4caf50',
+  brick:  '#c0784c',
+  brickD: '#8c4a24',
+  player: '#f5c542',
+  pBody:  '#e05c30',
+  pFace:  '#f9d8a0',
+  enemy:  '#e03030',
+  enemyD: '#8c0000',
+  coin:   '#ffe066',
+  coinR:  '#ffaa00',
+  flag:   '#fff',
+  flagP:  '#555',
+  black:  '#000',
+  white:  '#fff',
+};
+
+// ---- ゲーム状態 ----
+let state, score, lives, cameraX, levelIdx;
+
+const GRAVITY = 0.35;
+const JUMP_V  = -7.2;
+const SPEED   = 1.8;
+
+function initGame() {
+  score = 0;
+  lives = 3;
+  levelIdx = 0;
+  updateUI();
+  startLevel();
+}
+
+// ---- レベルデータ ----
+// タイル: 0=空, 1=地面(草), 2=レンガ, 3=コイン, 4=敵, 5=ゴール旗
+const TILE = 16;
+const levels = [
+  buildLevel1(),
+  buildLevel2(),
+  buildLevel3(),
+];
+
+function buildLevel1() {
+  const w = 80, h = 13;
+  const map = Array.from({length:h}, () => new Array(w).fill(0));
+  // 地面
+  for (let x = 0; x < w; x++) {
+    map[h-1][x] = 1;
+    if (x < 10 || (x>12 && x<20) || (x>22 && x<32) || (x>34 && x<45) ||
+        (x>47 && x<58) || (x>60 && x<70) || (x>72)) map[h-2][x] = 1;
+  }
+  // 穴
+  for (let y = h-2; y < h; y++) {
+    for (let x = 20; x <= 22; x++) map[y][x] = 0;
+    for (let x = 45; x <= 47; x++) map[y][x] = 0;
+    for (let x = 58; x <= 60; x++) map[y][x] = 0;
+  }
+  // レンガブロック (浮き台)
+  for (let x = 5; x <= 8; x++) map[h-5][x] = 2;
+  for (let x = 14; x <= 18; x++) map[h-5][x] = 2;
+  for (let x = 25; x <= 29; x++) map[h-5][x] = 2;
+  for (let x = 38; x <= 42; x++) map[h-5][x] = 2;
+  for (let x = 50; x <= 54; x++) map[h-5][x] = 2;
+  for (let x = 63; x <= 67; x++) map[h-5][x] = 2;
+  // コイン
+  [[6,h-6],[7,h-6],[8,h-6],[15,h-6],[16,h-6],[17,h-6],
+   [26,h-6],[27,h-6],[39,h-6],[40,h-6],[41,h-6],
+   [51,h-6],[52,h-6],[64,h-6],[65,h-6],[66,h-6]].forEach(([x,y]) => map[y][x] = 3);
+  // 敵
+  [[10,h-3],[18,h-3],[30,h-3],[36,h-3],[55,h-3],[68,h-3]].forEach(([x,y]) => map[y][x] = 4);
+  // ゴール
+  map[h-3][w-3] = 5;
+  return {map, w, h, bg:'#6bbfe8'};
+}
+
+function buildLevel2() {
+  const w = 90, h = 13;
+  const map = Array.from({length:h}, () => new Array(w).fill(0));
+  for (let x = 0; x < w; x++) {
+    map[h-1][x] = 1;
+    if (x < 8 || (x>10&&x<18)||(x>20&&x<30)||(x>33&&x<42)||(x>45&&x<55)||
+        (x>58&&x<67)||(x>70&&x<80)||(x>82)) map[h-2][x] = 1;
+  }
+  // 穴
+  [[8,10],[9,10],[18,10],[19,10],[20,10],[30,10],[31,10],[32,10],[33,10],
+   [42,10],[43,10],[44,10],[45,10],[55,10],[56,10],[57,10],[58,10],
+   [67,10],[68,10],[69,10],[70,10],[80,10],[81,10],[82,10]].forEach(([x,y])=>{
+    map[y][x] = 0; map[y+1][x] = 0; map[y+2][x] = 0;
+  });
+  for (let x = 4; x <= 6; x++) map[h-5][x] = 2;
+  for (let x = 13; x <= 17; x++) map[h-5][x] = 2;
+  for (let x = 23; x <= 27; x++) map[h-4][x] = 2;
+  for (let x = 36; x <= 40; x++) map[h-5][x] = 2;
+  for (let x = 48; x <= 52; x++) map[h-4][x] = 2;
+  for (let x = 61; x <= 65; x++) map[h-5][x] = 2;
+  for (let x = 73; x <= 77; x++) map[h-4][x] = 2;
+  [[5,h-6],[14,h-6],[15,h-6],[24,h-5],[25,h-5],[37,h-6],[38,h-6],
+   [49,h-5],[50,h-5],[62,h-6],[63,h-6],[74,h-5],[75,h-5]].forEach(([x,y]) => map[y][x] = 3);
+  [[11,h-3],[22,h-3],[35,h-3],[46,h-3],[59,h-3],[72,h-3],[83,h-3]].forEach(([x,y]) => map[y][x] = 4);
+  map[h-3][w-3] = 5;
+  return {map, w, h, bg:'#8ec5e8'};
+}
+
+function buildLevel3() {
+  const w = 100, h = 13;
+  const map = Array.from({length:h}, () => new Array(w).fill(0));
+  for (let x = 0; x < w; x++) {
+    map[h-1][x] = 1;
+    if (x<9||(x>11&&x<20)||(x>22&&x<31)||(x>34&&x<43)||(x>46&&x<55)||
+        (x>58&&x<67)||(x>70&&x<79)||(x>82&&x<91)||(x>93)) map[h-2][x] = 1;
+  }
+  for (let gap of [[9,11],[20,22],[31,34],[43,46],[55,58],[67,70],[79,82],[91,93]]) {
+    for (let x = gap[0]; x <= gap[1]; x++) { map[h-2][x]=0; map[h-1][x]=0; }
+  }
+  for (let x = 3; x <= 6; x++) map[h-5][x] = 2;
+  for (let x = 14; x <= 17; x++) map[h-6][x] = 2;
+  for (let x = 25; x <= 28; x++) map[h-5][x] = 2;
+  for (let x = 37; x <= 40; x++) map[h-6][x] = 2;
+  for (let x = 49; x <= 52; x++) map[h-5][x] = 2;
+  for (let x = 61; x <= 64; x++) map[h-6][x] = 2;
+  for (let x = 73; x <= 76; x++) map[h-5][x] = 2;
+  for (let x = 85; x <= 88; x++) map[h-6][x] = 2;
+  [[4,h-6],[5,h-6],[15,h-7],[16,h-7],[26,h-6],[27,h-6],[38,h-7],[39,h-7],
+   [50,h-6],[51,h-6],[62,h-7],[63,h-7],[74,h-6],[75,h-6],[86,h-7],[87,h-7]].forEach(([x,y])=>map[y][x]=3);
+  [[12,h-3],[23,h-3],[35,h-3],[47,h-3],[59,h-3],[71,h-3],[83,h-3],[95,h-3]].forEach(([x,y])=>map[y][x]=4);
+  map[h-3][w-3] = 5;
+  return {map, w, h, bg:'#4a7a9b'};
+}
+
+// ---- エンティティ ----
+let player, enemies, coins, particles, goalFlag;
+
+function startLevel() {
+  const lv = levels[levelIdx];
+  cameraX = 0;
+  particles = [];
+
+  // マップからエンティティを取り出す
+  enemies = [];
+  coins = [];
+  goalFlag = null;
+
+  const cleanMap = Array.from({length:lv.h}, (_,y) => lv.map[y].slice());
+
+  for (let y = 0; y < lv.h; y++) {
+    for (let x = 0; x < lv.w; x++) {
+      if (cleanMap[y][x] === 3) { coins.push({x:x*TILE+4, y:y*TILE+4, w:8, h:8, alive:true, anim:Math.random()*Math.PI*2}); cleanMap[y][x]=0; }
+      if (cleanMap[y][x] === 4) { enemies.push(makeEnemy(x*TILE, (y-1)*TILE)); cleanMap[y][x]=0; }
+      if (cleanMap[y][x] === 5) { goalFlag = {x:x*TILE, y:(y-1)*TILE, w:TILE, h:TILE*2}; cleanMap[y][x]=0; }
+    }
+  }
+
+  player = {
+    x: TILE * 2, y: (lv.h - 4) * TILE,
+    w: 12, h: 16,
+    vx: 0, vy: 0,
+    onGround: false,
+    dir: 1,
+    frame: 0,
+    frameTimer: 0,
+    dead: false,
+    invincible: 0,
+    map: cleanMap,
+  };
+
+  state = 'playing';
+  updateUI();
+}
+
+function makeEnemy(x, y) {
+  return { x, y, w: 14, h: 14, vx: -0.6, vy: 0, onGround: false, alive: true, deadTimer: 0, frame: 0, ft: 0 };
+}
+
+// ---- タイル判定 ----
+function getTile(map, lv, px, py) {
+  const tx = Math.floor(px / TILE);
+  const ty = Math.floor(py / TILE);
+  if (tx < 0 || tx >= lv.w || ty < 0 || ty >= lv.h) return (ty >= lv.h) ? 1 : 0;
+  return map[ty][tx];
+}
+
+function isSolid(t) { return t === 1 || t === 2; }
+
+function resolveY(map, lv, ent) {
+  // 底
+  if (ent.vy >= 0) {
+    const y2 = ent.y + ent.h;
+    const tL = getTile(map, lv, ent.x + 1, y2);
+    const tR = getTile(map, lv, ent.x + ent.w - 1, y2);
+    if (isSolid(tL) || isSolid(tR)) {
+      ent.y = Math.floor((ent.y + ent.h) / TILE) * TILE - ent.h;
+      ent.vy = 0;
+      ent.onGround = true;
+      return;
+    }
+  }
+  // 頭
+  if (ent.vy < 0) {
+    const tL = getTile(map, lv, ent.x + 1, ent.y);
+    const tR = getTile(map, lv, ent.x + ent.w - 1, ent.y);
+    if (isSolid(tL) || isSolid(tR)) {
+      ent.y = Math.floor(ent.y / TILE + 1) * TILE;
+      ent.vy = 0;
+    }
+  }
+  ent.onGround = false;
+}
+
+function resolveX(map, lv, ent) {
+  if (ent.vx > 0) {
+    const tT = getTile(map, lv, ent.x + ent.w, ent.y + 1);
+    const tB = getTile(map, lv, ent.x + ent.w, ent.y + ent.h - 1);
+    if (isSolid(tT) || isSolid(tB)) {
+      ent.x = Math.floor((ent.x + ent.w) / TILE) * TILE - ent.w;
+      ent.vx = 0;
+    }
+  }
+  if (ent.vx < 0) {
+    const tT = getTile(map, lv, ent.x, ent.y + 1);
+    const tB = getTile(map, lv, ent.x, ent.y + ent.h - 1);
+    if (isSolid(tT) || isSolid(tB)) {
+      ent.x = Math.floor(ent.x / TILE + 1) * TILE;
+      ent.vx = 0;
+    }
+  }
+}
+
+// ---- 入力 ----
+const keys = {};
+const btns = { left: false, right: false, jump: false };
+
+document.addEventListener('keydown', e => { keys[e.code] = true; });
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+function isLeft()  { return keys['ArrowLeft']  || keys['KeyA'] || btns.left; }
+function isRight() { return keys['ArrowRight'] || keys['KeyD'] || btns.right; }
+function isJump()  { return keys['ArrowUp'] || keys['KeyW'] || keys['Space'] || btns.jump; }
+
+let jumpPressed = false;
+
+// タッチボタン
+function setupBtn(id, prop) {
+  const el = document.getElementById(id);
+  el.addEventListener('pointerdown', e => { e.preventDefault(); btns[prop] = true; el.classList.add('pressed'); });
+  el.addEventListener('pointerup',   e => { e.preventDefault(); btns[prop] = false; el.classList.remove('pressed'); });
+  el.addEventListener('pointerleave',e => { btns[prop] = false; el.classList.remove('pressed'); });
+}
+setupBtn('btn-left', 'left');
+setupBtn('btn-right', 'right');
+setupBtn('btn-jump', 'jump');
+
+// ---- パーティクル ----
+function spawnParticles(x, y, color, n=6) {
+  for (let i = 0; i < n; i++) {
+    const angle = (Math.PI * 2 * i / n) + Math.random() * 0.5;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * (1.5 + Math.random() * 2),
+      vy: Math.sin(angle) * (1.5 + Math.random() * 2) - 1,
+      life: 1, color, r: 2 + Math.random() * 2,
+    });
+  }
+}
+
+// ---- 更新 ----
+function update() {
+  const lv = levels[levelIdx];
+
+  if (state === 'dead') return;
+  if (state === 'levelclear' || state === 'gameover' || state === 'gameclear') return;
+
+  const p = player;
+  const map = p.map;
+
+  // 入力
+  if (isLeft())  { p.vx = -SPEED; p.dir = -1; }
+  else if (isRight()) { p.vx = SPEED;  p.dir = 1; }
+  else p.vx *= 0.7;
+
+  if (isJump() && !jumpPressed && p.onGround) {
+    p.vy = JUMP_V;
+    p.onGround = false;
+  }
+  jumpPressed = isJump();
+
+  // 重力
+  p.vy += GRAVITY;
+  if (p.vy > 8) p.vy = 8;
+
+  // 移動・衝突
+  p.x += p.vx;
+  resolveX(map, lv, p);
+  p.x = Math.max(0, Math.min(p.x, lv.w * TILE - p.w));
+
+  p.y += p.vy;
+  resolveY(map, lv, p);
+
+  // アニメ
+  p.frameTimer++;
+  if (p.frameTimer > 8) { p.frameTimer = 0; p.frame = (p.frame + 1) % 2; }
+
+  // 落下死
+  if (p.y > lv.h * TILE + 32) {
+    playerDie();
+    return;
+  }
+
+  // 無敵時間
+  if (p.invincible > 0) p.invincible--;
+
+  // 敵更新
+  for (const e of enemies) {
+    if (!e.alive) {
+      e.deadTimer--;
+      if (e.deadTimer <= 0) e.alive = false;
+      continue;
+    }
+    e.vy += GRAVITY;
+    e.x += e.vx;
+    resolveX(map, lv, e);
+    if (e.vx === 0) e.vx *= -1; // 壁で反転
+    e.y += e.vy;
+    resolveY(map, lv, e);
+
+    // 端で反転
+    const nextX = e.x + e.vx * 4;
+    const footTile = getTile(map, lv, nextX + (e.vx>0?e.w:0), e.y + e.h + 1);
+    if (!isSolid(footTile)) e.vx *= -1;
+    if (e.x < 0 || e.x > lv.w * TILE) e.vx *= -1;
+
+    // アニメ
+    e.ft++; if (e.ft > 10) { e.ft = 0; e.frame = (e.frame+1)%2; }
+
+    // プレイヤーと衝突
+    if (p.invincible <= 0 && rectsOverlap(p, e)) {
+      // 踏んだか？
+      const stomped = p.vy > 0 && p.y + p.h < e.y + e.h * 0.6;
+      if (stomped) {
+        e.alive = false;
+        e.deadTimer = 20;
+        p.vy = -4.5;
+        score += 100;
+        updateUI();
+        spawnParticles(e.x + e.w/2, e.y + e.h/2, C.enemy, 8);
+      } else {
+        playerDie();
+        return;
+      }
+    }
+  }
+  enemies = enemies.filter(e => e.alive || e.deadTimer > 0);
+
+  // コイン取得
+  for (const c of coins) {
+    if (!c.alive) continue;
+    c.anim += 0.12;
+    if (rectsOverlap(p, c)) {
+      c.alive = false;
+      score += 10;
+      updateUI();
+      spawnParticles(c.x + c.w/2, c.y + c.h/2, C.coin, 6);
+    }
+  }
+
+  // ゴール
+  if (goalFlag && rectsOverlap(p, goalFlag)) {
+    score += 500;
+    updateUI();
+    if (levelIdx < levels.length - 1) {
+      levelIdx++;
+      showMessage('STAGE CLEAR!', () => startLevel());
+      state = 'levelclear';
+    } else {
+      showMessage('YOU WIN!  SCORE: ' + score, null, true);
+      state = 'gameclear';
+    }
+    return;
+  }
+
+  // パーティクル
+  for (const pt of particles) {
+    pt.x += pt.vx; pt.y += pt.vy;
+    pt.vy += 0.15;
+    pt.life -= 0.04;
+  }
+  particles = particles.filter(pt => pt.life > 0);
+
+  // カメラ
+  const targetX = p.x - BASE_W / 2 + p.w / 2;
+  cameraX += (targetX - cameraX) * 0.15;
+  cameraX = Math.max(0, Math.min(cameraX, lv.w * TILE - BASE_W));
+}
+
+function playerDie() {
+  if (player.invincible > 0) return;
+  spawnParticles(player.x + player.w/2, player.y + player.h/2, C.player, 10);
+  lives--;
+  updateUI();
+  if (lives <= 0) {
+    showMessage('GAME OVER', null, false);
+    state = 'gameover';
+  } else {
+    player.invincible = 999;
+    state = 'dead';
+    setTimeout(() => {
+      // リスポーン
+      const lv = levels[levelIdx];
+      player.x = TILE * 2;
+      player.y = (lv.h - 4) * TILE;
+      player.vx = 0; player.vy = 0;
+      player.invincible = 90;
+      cameraX = 0;
+      state = 'playing';
+    }, 800);
+  }
+}
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x &&
+         a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+// ---- メッセージ表示 ----
+let msgTimeout = null;
+function showMessage(text, callback, persistent=false) {
+  const el = document.getElementById('message');
+  el.textContent = text;
+  el.style.display = 'block';
+  el.style.top = '40%';
+  el.style.left = '50%';
+  el.style.transform = 'translate(-50%,-50%)';
+  if (!persistent && callback) {
+    if (msgTimeout) clearTimeout(msgTimeout);
+    msgTimeout = setTimeout(() => {
+      el.style.display = 'none';
+      callback();
+    }, 2000);
+  }
+}
+
+function updateUI() {
+  document.getElementById('score-display').textContent = 'SCORE: ' + score;
+  document.getElementById('lives-display').textContent = 'LIVES: ' + lives;
+}
+
+// ---- 描画 ----
+function drawPixelPlayer(p) {
+  const cx = p.x - cameraX + p.w/2;
+  const cy = p.y;
+  const flip = p.dir < 0;
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (flip) ctx.scale(-1, 1);
+
+  // 点滅(無敵)
+  if (p.invincible > 0 && Math.floor(p.invincible / 4) % 2 === 0) {
+    ctx.restore();
+    return;
+  }
+
+  const walking = p.frame === 1 && Math.abs(p.vx) > 0.2;
+
+  // 帽子
+  ctx.fillStyle = C.pBody;
+  ctx.fillRect(-5, -2, 10, 4);
+  ctx.fillRect(-3, -6, 8, 4);
+
+  // 顔
+  ctx.fillStyle = C.pFace;
+  ctx.fillRect(-4, 2, 9, 6);
+
+  // 目
+  ctx.fillStyle = C.black;
+  ctx.fillRect(1, 3, 2, 2);
+
+  // ひげ
+  ctx.fillStyle = C.pBody;
+  ctx.fillRect(-2, 6, 7, 2);
+
+  // 胴体
+  ctx.fillStyle = C.pBody;
+  ctx.fillRect(-5, 8, 10, 6);
+
+  // ボタン
+  ctx.fillStyle = C.black;
+  ctx.fillRect(-1, 9, 2, 2);
+  ctx.fillRect(2, 9, 2, 2);
+
+  // 足
+  ctx.fillStyle = '#4a3000';
+  if (walking) {
+    ctx.fillRect(-5, 14, 4, 4);
+    ctx.fillRect(2, 14, 4, 3);
+  } else {
+    ctx.fillRect(-5, 14, 4, 3);
+    ctx.fillRect(2, 14, 4, 3);
+  }
+
+  ctx.restore();
+}
+
+function drawEnemy(e) {
+  const x = e.x - cameraX;
+  const y = e.y;
+
+  // 踏まれたとき
+  if (!e.alive) {
+    ctx.fillStyle = C.enemyD;
+    ctx.fillRect(x, y + e.h/2, e.w, e.h/2);
+    return;
+  }
+
+  // 体
+  ctx.fillStyle = C.enemy;
+  ctx.fillRect(x, y + 2, e.w, e.h - 2);
+
+  // 頭
+  ctx.fillStyle = C.enemyD;
+  ctx.fillRect(x + 1, y, e.w - 2, 6);
+
+  // 目
+  ctx.fillStyle = C.white;
+  ctx.fillRect(x + 2, y + 2, 3, 3);
+  ctx.fillRect(x + 8, y + 2, 3, 3);
+  ctx.fillStyle = C.black;
+  const eyeX = e.vx < 0 ? 1 : 2;
+  ctx.fillRect(x + 2 + eyeX, y + 3, 1, 2);
+  ctx.fillRect(x + 8 + eyeX, y + 3, 1, 2);
+
+  // 足(アニメ)
+  ctx.fillStyle = '#8c0000';
+  if (e.frame === 0) {
+    ctx.fillRect(x + 1, y + e.h - 4, 4, 4);
+    ctx.fillRect(x + e.w - 6, y + e.h - 3, 5, 3);
+  } else {
+    ctx.fillRect(x + 1, y + e.h - 3, 4, 3);
+    ctx.fillRect(x + e.w - 6, y + e.h - 4, 5, 4);
+  }
+}
+
+function drawTile(t, px, py) {
+  if (t === 1) {
+    // 草
+    ctx.fillStyle = C.grass;
+    ctx.fillRect(px, py, TILE, 4);
+    ctx.fillStyle = C.ground;
+    ctx.fillRect(px, py + 4, TILE, TILE - 4);
+    // 草テクスチャ
+    ctx.fillStyle = '#3a8a3a';
+    for (let i = 1; i < TILE; i += 4) ctx.fillRect(px + i, py, 2, 2);
+  } else if (t === 2) {
+    // レンガ
+    ctx.fillStyle = C.brick;
+    ctx.fillRect(px, py, TILE, TILE);
+    ctx.fillStyle = C.brickD;
+    ctx.fillRect(px, py, TILE, 1);
+    ctx.fillRect(px, py, 1, TILE);
+    ctx.fillRect(px, py + TILE/2, TILE, 1);
+    ctx.fillRect(px + TILE/2, py, 1, TILE/2);
+    ctx.fillRect(px, py + TILE/2 + 1, TILE/2, TILE/2 - 1);
+    ctx.fillRect(px + TILE/2, py + TILE/2 + 1, 1, TILE/2 - 1);
+  }
+}
+
+function drawCoin(c) {
+  if (!c.alive) return;
+  const flash = Math.sin(c.anim) * 0.3 + 0.7;
+  ctx.fillStyle = C.coin;
+  ctx.globalAlpha = flash;
+  ctx.fillRect(c.x - cameraX + 1, c.y, 6, 8);
+  ctx.fillStyle = C.coinR;
+  ctx.fillRect(c.x - cameraX + 2, c.y + 1, 4, 6);
+  ctx.globalAlpha = 1;
+}
+
+function drawGoal(g) {
+  if (!g) return;
+  const x = g.x - cameraX;
+  // ポール
+  ctx.fillStyle = C.flagP;
+  ctx.fillRect(x + 7, g.y - TILE * 2, 2, g.h + TILE * 2);
+  // 旗
+  ctx.fillStyle = '#e00';
+  ctx.fillRect(x + 9, g.y - TILE * 2, 10, 8);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(x + 9, g.y - TILE * 2 + 2, 5, 4);
+  // ポール台
+  ctx.fillStyle = '#888';
+  ctx.fillRect(x + 4, g.y + g.h - 2, 10, 4);
+}
+
+function drawBackground(lv) {
+  ctx.fillStyle = lv.bg;
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
+
+  // 雲(視差)
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  const clouds = [
+    {x:40, y:20, w:30, h:10},
+    {x:110, y:15, w:40, h:12},
+    {x:200, y:25, w:24, h:8},
+    {x:280, y:18, w:36, h:11},
+    {x:380, y:22, w:28, h:9},
+    {x:500, y:16, w:44, h:13},
+    {x:620, y:28, w:30, h:9},
+    {x:750, y:20, w:38, h:11},
+    {x:900, y:18, w:32, h:10},
+  ];
+  for (const cl of clouds) {
+    const cx = ((cl.x - cameraX * 0.3) % (lv.w * TILE + 80)) - 40;
+    ctx.fillRect(cx, cl.y, cl.w, cl.h);
+    ctx.fillRect(cx + 6, cl.y - 6, cl.w - 12, cl.h + 4);
+  }
+
+  // 山(遠景)
+  ctx.fillStyle = 'rgba(100,160,100,0.4)';
+  const mts = [60,140,260,380,480,600,720,840,960,1100,1240];
+  for (const mx of mts) {
+    const rx = mx - cameraX * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(rx, BASE_H - TILE * 2);
+    ctx.lineTo(rx + 40, BASE_H - TILE * 5);
+    ctx.lineTo(rx + 80, BASE_H - TILE * 2);
+    ctx.fill();
+  }
+}
+
+function draw() {
+  const lv = levels[levelIdx];
+  drawBackground(lv);
+
+  // マップ描画
+  const startTX = Math.floor(cameraX / TILE);
+  const endTX = Math.ceil((cameraX + BASE_W) / TILE);
+  for (let y = 0; y < lv.h; y++) {
+    for (let x = startTX; x <= endTX && x < lv.w; x++) {
+      const t = player.map[y][x];
+      if (t === 1 || t === 2) drawTile(t, x * TILE - cameraX, y * TILE);
+    }
+  }
+
+  // コイン
+  for (const c of coins) drawCoin(c);
+
+  // ゴール
+  drawGoal(goalFlag);
+
+  // 敵
+  for (const e of enemies) drawEnemy(e);
+
+  // プレイヤー
+  drawPixelPlayer(player);
+
+  // パーティクル
+  for (const pt of particles) {
+    ctx.globalAlpha = pt.life;
+    ctx.fillStyle = pt.color;
+    ctx.fillRect(pt.x - cameraX - pt.r/2, pt.y - pt.r/2, pt.r, pt.r);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---- ゲームループ ----
+let lastTime = 0;
+function loop(ts) {
+  const dt = ts - lastTime;
+  lastTime = ts;
+  if (state === 'playing' || state === 'dead') {
+    update();
+    draw();
+  } else if (state === 'levelclear' || state === 'gameover' || state === 'gameclear') {
+    draw();
+  }
+  requestAnimationFrame(loop);
+}
+
+// リスタートキー
+document.addEventListener('keydown', e => {
+  if ((state === 'gameover' || state === 'gameclear') && e.code === 'KeyR') {
+    document.getElementById('message').style.display = 'none';
+    initGame();
+  }
+});
+
+// リスタートタップ
+canvas.addEventListener('pointerdown', () => {
+  if (state === 'gameover' || state === 'gameclear') {
+    document.getElementById('message').style.display = 'none';
+    initGame();
+  }
+});
+
+// スタート
+initGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
